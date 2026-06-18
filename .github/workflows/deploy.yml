@@ -1,0 +1,72 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  id-token: write   # para autenticación OIDC con AWS (sin llaves de larga vida)
+  contents: read
+
+jobs:
+  validate-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform fmt y validate
+        working-directory: infra
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate
+
+      - name: Checkov (escaneo de seguridad de IaC)
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: infra
+
+      - name: Generar plan para las políticas OPA
+        working-directory: infra
+        run: |
+          terraform plan -out=tfplan || true
+          terraform show -json tfplan > plan.json || echo '{}' > plan.json
+
+      - name: Conftest (políticas OPA)
+        uses: instrumenta/conftest-action@master
+        with:
+          files: infra/plan.json
+          policy: policy
+
+  deploy:
+    needs: validate-and-scan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production   # exige aprobación manual antes de aplicar (control de cambios)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar credenciales AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::ACCOUNT_ID:role/medbot-github-deploy  # TODO
+          aws-region: us-east-1
+
+      - name: Construir y subir imagen a ECR
+        run: |
+          echo "TODO: docker build -t medbot . && docker push a ECR"
+          echo "Pasar la URI resultante a terraform como -var app_image=..."
+
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform apply
+        working-directory: infra
+        run: |
+          terraform init
+          terraform apply -auto-approve
+
+      - name: Configurar instancias con Ansible
+        run: |
+          echo "TODO: ansible-playbook -i ansible/inventory.aws_ec2.yml ansible/playbook.yml"
